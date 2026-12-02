@@ -204,10 +204,10 @@ When an action leaves the conversation in the folder on screen (Archive and Move
 
 All actions are **optimistic** (`perform`):
 1. The move is applied to the folder lists at once, for every message of the conversation the app knows of (`conversationMessages`: in the lists or in Gmail's copy; in Trash those in Trash, elsewhere the others), the next conversation opens, and the command runs. The same messages go back with Undo, each where it was.
-2. Until Gmail answers, the move sits in `state.pending`, per message, and is re-applied to every sync result.
+2. The move sits in `state.pending`, per message, and is re-applied to every sync result until a sync shows it, which can be after Gmail answers (see [sync.md](sync.md#ui-side)).
 3. On failure the move is reversed, into only the lists that held each message (`held`: Delete leaves the Inbox, Sent and All Mail, but an archived message was never in the Inbox), and an error toast replaces the Undo toast.
 
-A message only joins lists that are already loaded; other lists pick it up at their next sync. Gmail's copy of the conversation notes the move in the labels it has for each message (`relabel`: in Trash or not, in the Inbox or not), as the lists do, so its rows go on counting its emails ("Anna, me 4" after Archive and Undo, and in Trash after Delete); a failed move takes that back too. The next sync fetches the copy again, and `keepThreads` applies to it the moves Gmail hasn't confirmed yet.
+A message only joins lists that are already loaded; other lists pick it up at their next sync. Gmail's copy of the conversation notes the move in the labels it has for each message (`relabel`: in Trash or not, in the Inbox or not), as the lists do, so its rows go on counting its emails ("Anna, me 4" after Archive and Undo, and in Trash after Delete); a failed move takes that back too. The next sync fetches the copy again, and `keepThreads` applies to it the moves still in `state.pending`.
 
 A list with nothing to show says why when loading failed, rather than its empty text ("Inbox zero"): `state.listErrors` keeps each folder's last sync errors (the accounts that failed, or the whole sync), and `listFailure` names the first for the account on screen. A search does the same with `search.failed` (`searchFailure`), and its line above the results says "Couldn't search" when every account on screen failed.
 

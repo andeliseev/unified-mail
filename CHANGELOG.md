@@ -4,6 +4,8 @@ What changed in each version of Unified Mail. The newest is at the top; each rel
 
 ## Unreleased
 
+- Deleting or archiving several emails quickly no longer brings ones you just removed back into the list for a few seconds. An email you mark as unread no longer shows as read again for a moment.
+
 ## 0.3.2 (2026-11-18)
 
 - Start minimized is now an option of its own in Settings → Startup, and applies every time Unified Mail starts, not only when it opens at sign-in.

@@ -122,7 +122,7 @@ The app's own actions (archive, delete, mark read or unread) also produce IDLE l
 - After each Inbox sync, new unread mail may show a desktop notification (see [ui.md](ui.md#notifications-and-the-icon-badge)).
 - Safety net: sync every `AUTO_REFRESH_MS` (5 min) while the window is visible, and on window focus if the last sync was more than 30 s ago.
 - A sync requested while another is running is queued, never dropped. This matters right after adding an account.
-- Moves Gmail hasn't confirmed yet are kept in `state.pending` and re-applied to sync results (`setList`), so a message can't flash back into the folder it just left. Read/unread changes do the same through `state.pendingRead`.
+- Moves are kept in `state.pending` and re-applied to sync results (`setList`) until a sync shows them, so a message can't flash back into the folder it just left. Gmail's answer isn't enough: a sync that listed the folder a moment before the change still has the message there when it comes back, and Gmail's lists can lag a moment behind a change. Dropping the move on Gmail's answer made emails deleted in quick succession come back to the Inbox until the next sync. So a confirmed move stays until a sync that started after the confirmation shows it (`settle`, `unsettledBy`): the message is no longer listed in the folders it left, and is listed in those it joined if it falls within the page synced. An account whose sync failed comes back as cached, which shows nothing either way. After `SETTLE_MAX_MS` Gmail's lists are believed. Read/unread changes do the same through `state.pendingRead`, shown once a sync lists the message with the new state, or doesn't list it.
 - Push only watches the Inbox. Sent, Drafts, All Mail and Trash also update on every push (the folder on screen syncs with the Inbox), on the 5-minute timer, and when you open them. Sending syncs too, and the Drafts folder's rows follow what's saved, sent and discarded here at once. The Drafts count comes from the folder's cache until it's opened, so a draft started on a phone counts once Drafts has synced.
 
 ## Tunables
@@ -144,4 +144,5 @@ The app's own actions (archive, delete, mark read or unread) also produce IDLE l
 | `AUTO_REFRESH_MS` | app.js | 5 min |
 | `REFRESH_ON_FOCUS_AFTER_MS` | app.js | 30 s |
 | `PUSH_DEBOUNCE_MS` | app.js | 300 ms |
+| `SETTLE_MAX_MS` | app.js | 1 min a confirmed move or read change stays applied while syncs don't show it |
 | HTTP timeout | state.rs | 30 s |

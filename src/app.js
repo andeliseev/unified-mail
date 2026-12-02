@@ -12,6 +12,9 @@ const AUTO_REFRESH_MS = 5 * 60 * 1000;
 // Gmail often sends several push lines per change; sync once for the burst.
 const PUSH_DEBOUNCE_MS = 300;
 const REFRESH_ON_FOCUS_AFTER_MS = 30 * 1000;
+// A move or read change Gmail has confirmed stays applied to what syncs bring until a sync that
+// started after the confirmation shows it (settle), but no longer than this.
+const SETTLE_MAX_MS = 60 * 1000;
 // How long Undo stays available after an action. A sent email waits this long before it goes
 // (send_message), plus SEND_GRACE_MS, so an Undo clicked at the last moment still arrives in time.
 const UNDO_MS = 8000;
@@ -193,8 +196,11 @@ const state = {
   // Gmail's conversations, by threadKey: `{ account, id, messages }`, its messages oldest first
   // (each with its account, threadId and Gmail `labels`). Rows count them and name who wrote.
   threads: new Map(),
-  pending: new Map(),    // key → move Gmail hasn't confirmed yet; re-applied to sync results
-  pendingRead: new Map(), // key → read/unread change Gmail hasn't confirmed yet; same idea
+  // key → move that syncs don't show yet: until Gmail confirms it, then until a sync that started
+  // later shows it (`confirmed`, see settle). Re-applied to sync results meanwhile.
+  pending: new Map(),
+  pendingRead: new Map(), // key → read/unread change, the same way
+  syncs: 0,              // syncs started: says which started after a confirmation
   undo: null,            // what the toast's Undo button does, while it shows
   // Messages being written (see newDraft): new ones, each a row at the top of the list, newest
   // first; the one the reader shows (or null); replies, by the key of the email they answer.
@@ -683,8 +689,10 @@ async function refresh() {
   $('#refresh').classList.add('spin');
   setStatus('Syncing…');
   const folders = [...new Set(['inbox', state.folder])];
+  const seq = ++state.syncs;
   try {
     const results = await Promise.all(folders.map((folder) => invoke('refresh_folder', { folder })));
+    settle(seq, unsettledBy(folders, results));
     folders.forEach((folder, i) => {
       keepThreads(results[i].threads);
       applySync(folder, results[i]);
@@ -734,6 +742,55 @@ function setList(folder, messages) {
 
 function withMessage(list, m) {
   return [...list, m].sort(byDate);
+}
+
+/**
+ * The confirmed moves and read changes that a sync of `folders` doesn't show yet, by key: a
+ * message still listed in a folder it left, missing from one it joined although it falls within
+ * the page synced, or listed as read when it was marked unread (or the other way). Gmail's lists
+ * can lag a moment behind a change. An account whose sync failed came back as cached, which shows
+ * nothing either way.
+ */
+function unsettledBy(folders, results) {
+  const moves = new Set();
+  const reads = new Set();
+  folders.forEach((folder, i) => {
+    const { messages, more = {} } = results[i];
+    const listed = new Map(messages.map((m) => [keyOf(m), m]));
+    const oldest = {};
+    for (const m of messages) oldest[m.account] = Math.min(oldest[m.account] ?? Infinity, m.date);
+    for (const [key, move] of state.pending) {
+      const m = move.message;
+      if (!move.confirmed) continue;
+      // The page covers everything down to its oldest message, or all of the folder if no more.
+      const inPage = !more[m.account] || m.date >= (oldest[m.account] ?? Infinity);
+      if (!(m.account in more) || (leaves(move, folder) && listed.has(key))
+        || (move.join.includes(folder) && inPage && !listed.has(key))) moves.add(key);
+    }
+    for (const [key, change] of state.pendingRead) {
+      if (!change.confirmed) continue;
+      const m = listed.get(key);
+      if (!(change.account in more) || (m && m.unread !== change.unread)) reads.add(key);
+    }
+  });
+  return { moves, reads };
+}
+
+/**
+ * Stops re-applying the moves and read changes that Gmail confirmed before sync `seq` started,
+ * except those it doesn't show yet (`unsettled`), and any confirmed more than SETTLE_MAX_MS ago.
+ * A sync that started before the confirmation may have listed a message where it was: dropped on
+ * Gmail's answer, a deleted email would come back to the Inbox until the next sync.
+ */
+function settle(seq, unsettled) {
+  const now = Date.now();
+  for (const [pending, keys] of [[state.pending, unsettled.moves], [state.pendingRead, unsettled.reads]]) {
+    for (const [key, { confirmed }] of pending) {
+      if (confirmed && (now - confirmed.at > SETTLE_MAX_MS || (seq > confirmed.sync && !keys.has(key)))) {
+        pending.delete(key);
+      }
+    }
+  }
 }
 
 /** Stores a sync of each account's newest page, keeping older mail that scrolling loaded. */
@@ -3566,8 +3623,8 @@ function act(kind, c = openConversation()) {
 
 /**
  * Moves a conversation's `messages` between folder lists right away, and in the labels Gmail's
- * copy of it has for them (`relabel`), then runs `run` on Gmail. Until Gmail answers, syncs keep
- * the move applied; if Gmail fails, the move is reverted.
+ * copy of it has for them (`relabel`), then runs `run` on Gmail. Until a sync shows the move
+ * (settle), syncs keep it applied; if Gmail fails, the move is reverted.
  */
 async function perform(messages, move, run) {
   const moved = messages.map((m) => {
@@ -3586,18 +3643,21 @@ async function perform(messages, move, run) {
     return { m, key, held, join, entry };
   });
   render();
+  let result;
   try {
-    return await run();
+    result = await run();
   } catch (e) {
-    for (const { m, held, join } of moved) {
+    for (const { m, key, held, join, entry } of moved) {
+      if (state.pending.get(key) === entry) state.pending.delete(key);
       shift(m, join, held);
       relabel(inCopy(m), join, held);
     }
     render();
     throw e;
-  } finally {
-    for (const { key, entry } of moved) if (state.pending.get(key) === entry) state.pending.delete(key);
   }
+  const confirmed = { at: Date.now(), sync: state.syncs };
+  for (const { entry } of moved) entry.confirmed = confirmed;
+  return result;
 }
 
 /**
@@ -3643,24 +3703,27 @@ function setConversationUnread(c, unread) {
 }
 
 /**
- * Marks a message read or unread: here at once, then at Gmail. Until Gmail answers, syncs
- * keep the new state; if it fails, the old one comes back. Changes to one message reach
+ * Marks a message read or unread: here at once, then at Gmail. Until a sync shows the new state
+ * (settle), syncs keep it; if Gmail fails, the old one comes back. Changes to one message reach
  * Gmail in order, so opening it and then marking it unread can't end up read.
  */
 function setUnread(m, unread) {
   const key = keyOf(m);
   const before = state.pendingRead.get(key);
-  const change = { unread };
+  const change = { unread, account: m.account };
   change.done = (before ? before.done.catch(() => {}) : Promise.resolve())
     .then(() => invoke('set_unread', { ...ids(m), unread }));
   state.pendingRead.set(key, change);
   showUnread(key, unread);
   change.done
+    .then(() => { change.confirmed = { at: Date.now(), sync: state.syncs }; })
     .catch((e) => {
-      if (state.pendingRead.get(key) === change) showUnread(key, !unread);
+      if (state.pendingRead.get(key) === change) {
+        state.pendingRead.delete(key);
+        showUnread(key, !unread);
+      }
       if (!state.undo) toast(`Couldn't mark the message as ${unread ? 'unread' : 'read'}: ${e}`, 6000);
-    })
-    .finally(() => { if (state.pendingRead.get(key) === change) state.pendingRead.delete(key); });
+    });
 }
 
 /**
